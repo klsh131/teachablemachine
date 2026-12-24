@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI 物件即時辨識</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; padding: 28px 16px;
+      font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+      color: #1e293b; background: linear-gradient(135deg, #eef2ff, #f8fafc);
+    }
+    .container { max-width: 900px; margin: auto; }
+    header { text-align: center; margin-bottom: 24px; }
+    h1 { margin: 0 0 8px; font-size: clamp(1.8rem, 4vw, 2.5rem); }
+    header p { margin: 0; color: #64748b; }
+    .panel {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 18px;
+      padding: 22px; box-shadow: 0 10px 30px #0f172a0d; margin-bottom: 18px;
+    }
+    .main { display: grid; grid-template-columns: 1.05fr .95fr; gap: 18px; }
+    h2 { font-size: 18px; margin: 0 0 14px; }
+    .preview {
+      min-height: 300px; display: flex; align-items: center; justify-content: center;
+      overflow: hidden; border: 2px dashed #cbd5e1; border-radius: 14px;
+      background: #f8fafc; color: #94a3b8; text-align: center; padding: 12px;
+    }
+    #webcam-container canvas { display: block; width: 100%; max-width: 480px; height: auto; border-radius: 10px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+    button {
+      border: 0; border-radius: 10px; padding: 12px 18px; font-size: 15px;
+      font-weight: 700; cursor: pointer; background: #4f46e5; color: white;
+    }
+    button.secondary { background: #e2e8f0; color: #334155; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .status { margin-top: 12px; color: #475569; font-size: 14px; line-height: 1.6; }
+    .status.error { color: #b91c1c; }
+    .prediction { margin: 16px 0; }
+    .prediction-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 7px; font-size: 14px; }
+    .bar { height: 12px; background: #e2e8f0; border-radius: 99px; overflow: hidden; }
+    .bar-fill { height: 100%; width: 0; background: linear-gradient(90deg, #6366f1, #0ea5e9); border-radius: 99px; transition: width .2s; }
+    #best-result {
+      margin-top: 22px; padding: 16px; border-radius: 12px;
+      background: #eef2ff; color: #3730a3; text-align: center; font-weight: 750;
+    }
+    .hint { color: #64748b; font-size: 13px; line-height: 1.7; }
+    footer { text-align: center; color: #94a3b8; font-size: 12px; padding: 10px; }
+    @media (max-width: 700px) { .main { grid-template-columns: 1fr; } .panel { padding: 17px; } }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>🤖 AI 物件即時辨識</h1>
+      <p>使用 Teachable Machine 模型，透過攝影機即時辨識物件</p>
+    </header>
+
+    <section class="panel">
+      <h2>模型狀態</h2>
+      <div id="status" class="status">正在載入模型……</div>
+      <p class="hint">模型會自動讀取與 index.html 放在同一層資料夾的 model.json、metadata.json 與 weights.bin，不需要在網頁操作上傳。</p>
+    </section>
+
+    <div class="main">
+      <section class="panel">
+        <h2>攝影機畫面</h2>
+        <div class="preview">
+          <div id="webcam-container">模型載入後即可啟動攝影機</div>
+        </div>
+        <div class="actions">
+          <button id="start-camera" disabled>啟動鏡頭</button>
+          <button id="stop-camera" class="secondary" disabled>停止鏡頭</button>
+        </div>
+        <p class="hint">第一次使用時，請允許瀏覽器存取攝影機。請使用 HTTPS 網址或 localhost 開啟網站。</p>
+      </section>
+
+      <section class="panel">
+        <h2>辨識結果</h2>
+        <div id="results"><p class="hint">等待攝影機啟動……</p></div>
+        <div id="best-result">等待辨識中……</div>
+      </section>
+    </div>
+    <footer>AI 物件即時辨識｜Teachable Machine + TensorFlow.js</footer>
+  </main>
+
+  <script>
+    // Teachable Machine 預設匯出檔名，與 index.html 放在同一層
+    const MODEL_URL = "./";
+    let model = null;
+    let webcam = null;
+    let running = false;
+    let animationId = null;
+    let predicting = false;
+
+    const statusEl = document.getElementById("status");
+    const webcamContainer = document.getElementById("webcam-container");
+    const resultsEl = document.getElementById("results");
+    const bestEl = document.getElementById("best-result");
+    const startBtn = document.getElementById("start-camera");
+    const stopBtn = document.getElementById("stop-camera");
+
+    function setStatus(message, isError = false) {
+      statusEl.textContent = message;
+      statusEl.className = isError ? "status error" : "status";
+    }
+
+    async function loadModel() {
+      try {
+        setStatus("正在載入 model.json、metadata.json 與 weights.bin……");
+        model = await tmImage.load(
+          MODEL_URL + "model.json",
+          MODEL_URL + "metadata.json"
+        );
+        setStatus(`模型載入成功！共 ${model.getTotalClasses()} 個辨識類別，可以啟動鏡頭。`);
+        startBtn.disabled = false;
+      } catch (error) {
+        console.error(error);
+        setStatus(
+          "模型載入失敗。請確認 model.json、metadata.json、weights.bin 都與 index.html 放在同一層資料夾，且檔名沒有更改。",
+          true
+        );
+        bestEl.textContent = "尚未載入模型";
+      }
+    }
+
+    async function startCamera() {
+      if (!model || running) return;
+      try {
+        setStatus("正在啟動攝影機，請允許瀏覽器使用鏡頭……");
+        webcam = new tmImage.Webcam(400, 400, true);
+        await webcam.setup();
+        await webcam.play();
+        webcamContainer.innerHTML = "";
+        webcamContainer.appendChild(webcam.canvas);
+        running = true;
+        startBtn.disabled = true;
+        stopBtn.disabled = false;
+        setStatus("攝影機已啟動，正在即時辨識。");
+        loop();
+      } catch (error) {
+        console.error(error);
+        setStatus("攝影機啟動失敗。請確認瀏覽器鏡頭權限，並使用 HTTPS 或 localhost。", true);
+        running = false;
+        startBtn.disabled = false;
+      }
+    }
+
+    async function stopCamera() {
+      running = false;
+      if (animationId) cancelAnimationFrame(animationId);
+      if (webcam) {
+        try { await webcam.stop(); } catch (error) { console.warn(error); }
+        webcam = null;
+      }
+      webcamContainer.textContent = "攝影機已停止";
+      startBtn.disabled = !model;
+      stopBtn.disabled = true;
+      if (model) setStatus("模型已載入，可以重新啟動攝影機。");
+    }
+
+    async function loop() {
+      if (!running) return;
+      webcam.update();
+      if (!predicting) {
+        predicting = true;
+        try {
+          await predict(webcam.canvas);
+        } finally {
+          predicting = false;
+        }
+      }
+      if (running) animationId = requestAnimationFrame(loop);
+    }
+
+    async function predict(source) {
+      const predictions = await model.predict(source);
+      predictions.sort((a, b) => b.probability - a.probability);
+      resultsEl.innerHTML = "";
+
+      predictions.forEach(item => {
+        const percent = (item.probability * 100).toFixed(1);
+        const row = document.createElement("div");
+        row.className = "prediction";
+
+        const heading = document.createElement("div");
+        heading.className = "prediction-head";
+        const label = document.createElement("strong");
+        label.textContent = item.className;
+        const score = document.createElement("span");
+        score.textContent = percent + "%";
+        heading.append(label, score);
+
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        const fill = document.createElement("div");
+        fill.className = "bar-fill";
+        fill.style.width = percent + "%";
+        bar.appendChild(fill);
+
+        row.append(heading, bar);
+        resultsEl.appendChild(row);
+      });
+
+      const best = predictions[0];
+      if (best) {
+        bestEl.textContent = `最可能是：${best.className}（${(best.probability * 100).toFixed(1)}%）`;
+      }
+    }
+
+    startBtn.addEventListener("click", startCamera);
+    stopBtn.addEventListener("click", stopCamera);
+
+    // 開啟網頁後自動載入模型；攝影機仍由使用者按鈕啟動
+    loadModel();
+  </script>
+</body>
+</html>
